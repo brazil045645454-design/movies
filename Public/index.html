@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DirectLink Player</title>
+<style>
+  :root {
+    --bg: #0d0f14;
+    --panel: #151923;
+    --border: #252b3a;
+    --text: #e7e9ef;
+    --muted: #8b92a5;
+    --accent: #7c8cff;
+    --accent-2: #5b6cf0;
+    --ok: #4ade80;
+    --warn: #fbbf24;
+    --bad: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    display: flex; justify-content: center; padding: 32px 16px;
+  }
+  main { width: 100%; max-width: 640px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 24px; }
+  h1 { margin: 0; font-size: 1.5rem; font-weight: 650; letter-spacing: -0.01em; }
+  h1 span { color: var(--accent); }
+  .status { display: inline-flex; align-items: center; gap: 8px; font-size: .85rem; color: var(--muted);
+    padding: 4px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .status.ok .dot { background: var(--ok); }
+  .status.warn .dot { background: var(--warn); }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 20px; }
+  label { display: block; font-size: .85rem; color: var(--muted); margin: 0 0 6px; }
+  .field { margin-bottom: 16px; }
+  input, textarea {
+    width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 10px; padding: 12px 14px; font: inherit; outline: none;
+  }
+  input:focus, textarea:focus { border-color: var(--accent); }
+  textarea { min-height: 120px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem; word-break: break-all; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; }
+  button, a.btn {
+    appearance: none; border: 1px solid var(--border); background: var(--bg); color: var(--text);
+    padding: 11px 18px; border-radius: 10px; font: inherit; font-weight: 550; cursor: pointer;
+    text-decoration: none; display: inline-block; text-align: center;
+  }
+  button.primary { background: var(--accent-2); border-color: var(--accent-2); color: #fff; }
+  button.primary:hover { background: var(--accent); border-color: var(--accent); }
+  button:hover, a.btn:hover { border-color: var(--accent); }
+  .disabled { opacity: .45; pointer-events: none; }
+  #msg { min-height: 1.4em; margin-top: 14px; font-size: .9rem; }
+  #msg.err { color: var(--bad); }
+  #msg.ok { color: var(--ok); }
+  .install { margin-top: 20px; font-size: .85rem; color: var(--muted); }
+  .install code { display: block; margin: 6px 0 10px; padding: 10px 12px; background: var(--bg); border: 1px solid var(--border);
+    border-radius: 10px; color: var(--text); word-break: break-all; font-size: .8rem; }
+  .install a { color: var(--accent); }
+  .hidden { display: none; }
+  @media (max-width: 480px) { button, a.btn { flex: 1 1 100%; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>DirectLink <span>Player</span></h1>
+    <div id="status" class="status"><span class="dot"></span><span id="statusText">Checking…</span></div>
+  </header>
+
+  <form id="form" class="card" autocomplete="off">
+    <div class="field">
+      <label for="url">Video URL</label>
+      <textarea id="url" spellcheck="false" placeholder="https://… (.mkv, .mp4, .avi, .m3u8, signed R2 / S3 links)" required></textarea>
+    </div>
+    <div class="field">
+      <label for="title">Movie title (optional)</label>
+      <input id="title" type="text" maxlength="200" placeholder="My Movie">
+    </div>
+    <div id="tokenField" class="field hidden">
+      <label for="token">Admin token</label>
+      <input id="token" type="password" placeholder="Required by this server">
+    </div>
+    <div class="row">
+      <button class="primary" type="submit">Save / Update Link</button>
+      <a id="play" class="btn disabled" href="#">Play in Stremio</a>
+    </div>
+    <div id="msg" role="status"></div>
+  </form>
+
+  <div class="install">
+    Addon manifest URL:
+    <code id="manifest"></code>
+    <a id="install" href="#">Install in Stremio</a> ·
+    <a href="#" id="clear">Clear saved link</a>
+  </div>
+</main>
+
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var statusEl = $('status'), statusText = $('statusText'), msg = $('msg');
+  var itemId = 'directlink_main';
+  var manifestUrl = location.origin + '/manifest.json';
+
+  $('manifest').textContent = manifestUrl;
+  $('install').href = 'stremio://' + location.host + '/manifest.json';
+
+  try { $('token').value = localStorage.getItem('dl_token') || ''; } catch (e) {}
+
+  function say(text, kind) { msg.textContent = text || ''; msg.className = kind || ''; }
+
+  function render(s) {
+    itemId = s.itemId || itemId;
+    statusEl.className = 'status' + (s.configured ? (s.expired ? ' warn' : ' ok') : '');
+    if (!s.configured) statusText.textContent = 'No URL configured';
+    else if (s.expired) statusText.textContent = 'URL expired (' + s.host + ')';
+    else statusText.textContent = 'URL configured (' + s.host + ')';
+    if (s.title && !$('title').value) $('title').value = s.title;
+    $('tokenField').className = s.tokenRequired ? 'field' : 'field hidden';
+    var play = $('play');
+    play.href = 'stremio:///detail/movie/' + itemId;
+    play.className = s.configured ? 'btn' : 'btn disabled';
+  }
+
+  function refresh() {
+    return fetch('/api/status', { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(render)
+      .catch(function () { statusText.textContent = 'Server unreachable'; });
+  }
+
+  function headers() {
+    var h = { 'Content-Type': 'application/json' };
+    var t = $('token').value;
+    if (t) { h['x-admin-token'] = t; try { localStorage.setItem('dl_token', t); } catch (e) {} }
+    return h;
+  }
+
+  function handle(r) {
+    return r.json().then(function (j) {
+      if (!r.ok) throw new Error(j.error || 'Request failed');
+      return j;
+    });
+  }
+
+  $('form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    say('Saving…');
+    fetch('/api/config', {
+      method: 'POST', headers: headers(),
+      body: JSON.stringify({ videoUrl: $('url').value, title: $('title').value })
+    }).then(handle).then(function (s) {
+      render(s);
+      $('url').value = '';   // don't keep the signed URL sitting in the page
+      say('Saved. The link is live in Stremio now.', 'ok');
+    }).catch(function (err) { say(err.message, 'err'); });
+  });
+
+  $('clear').addEventListener('click', function (e) {
+    e.preventDefault();
+    if (!confirm('Clear the saved link?')) return;
+    fetch('/api/config', { method: 'DELETE', headers: headers() })
+      .then(handle).then(function (s) { render(s); $('title').value = ''; say('Cleared.', 'ok'); })
+      .catch(function (err) { say(err.message, 'err'); });
+  });
+
+  refresh();
+})();
+</script>
+</body>
+</html>
